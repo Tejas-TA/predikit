@@ -41,6 +41,7 @@ tool.invoke({"sqft": 2200})   # → {"price_usd": 370730}
 - [Quick start](#quick-start)
 - [Core API](#core-api)
 - [Field naming rule](#field-naming-rule)
+- [Partial feature injection](#partial-feature-injection)
 - [Input validation and coercion](#input-validation-and-coercion)
 - [Batch and async inference](#batch-and-async-inference)
 - [Confidence-aware routing](#confidence-aware-routing)
@@ -165,6 +166,8 @@ ModelTool(
     on_low_confidence: str = "warn",  # "warn" | "raise" | "fallback"
     fallback_tool: ModelTool | None = None,
     verbose: bool = False,
+    fixed_inputs: dict[str, Any] | None = None,  # static/context features injected at runtime
+    context_injections: dict[str, Any] | None = None,  # alias for fixed_inputs
 )
 ```
 
@@ -270,6 +273,29 @@ Schema has: ['square_footage', 'beds', 'bathrooms'], model expects: ['sqft', 'be
 ```
 
 > **Tip:** If you trained with a numpy array (no DataFrame), predikit has no feature names to check — it uses your schema's field definition order instead.
+
+---
+
+## Partial feature injection
+
+Use `fixed_inputs` (or `context_injections`) to define static or context-dependent features that the LLM agent doesn't need to supply every time:
+
+```python
+tool = ModelTool(
+    model=store_model,
+    name="predict_sales",
+    description="Predict store sales",
+    input_schema=StoreInput,
+    fixed_inputs={"store_id": "STORE_101", "region": "US-EAST"},
+    output_name="sales",
+    output_description="Predicted sales in USD",
+)
+```
+
+- **Reduces token burden**: Pre-defined features are omitted from the LLM's required schema in `.to_openai()`, `.to_langchain()`, and MCP exports.
+- **Runtime injection**: Injected automatically into the input dictionary before prediction.
+- **Overrides**: The LLM or caller can still provide an explicit value in `input_dict` to override the default.
+- **Partial schemas**: You can also define an `input_schema` containing only the subset of features the LLM agent needs to provide, while `fixed_inputs` supplies the rest.
 
 ---
 

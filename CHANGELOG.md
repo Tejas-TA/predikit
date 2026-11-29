@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- Partial and default feature injection via `fixed_inputs` (and `context_injections` alias) on `ModelTool`.
+  Developers can pre-define static or context-dependent features that are automatically injected at runtime,
+  reducing token burden on LLMs while maintaining strict Pydantic validation.
+
 ## [0.7.0] - 2026-11-26
 
 ### Added

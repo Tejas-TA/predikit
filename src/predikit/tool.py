@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import time
 import warnings
@@ -9,7 +10,7 @@ from types import UnionType
 from typing import Any, Union, cast, get_args, get_origin
 
 import numpy as np
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ValidationError, create_model
 
 from .coerce import coerce_inputs, coerce_value
 from .exceptions import LowConfidenceError
@@ -38,6 +39,8 @@ class ModelTool:
         on_low_confidence: str = "warn",
         fallback_tool: ModelTool | None = None,
         verbose: bool = False,
+        fixed_inputs: dict[str, Any] | None = None,
+        context_injections: dict[str, Any] | None = None,
     ) -> None:
         if confidence_threshold is not None and not 0.0 <= confidence_threshold <= 1.0:
             raise ValueError(
@@ -51,10 +54,48 @@ class ModelTool:
             raise ValueError(
                 "on_low_confidence='fallback' requires a fallback_tool to be provided."
             )
+        if fixed_inputs is not None and not isinstance(fixed_inputs, dict):
+            raise TypeError(f"fixed_inputs must be a dictionary, got {type(fixed_inputs).__name__}")
+        if context_injections is not None and not isinstance(context_injections, dict):
+            raise TypeError(
+                f"context_injections must be a dictionary, got {type(context_injections).__name__}"
+            )
+
+        injections: dict[str, Any] = {}
+        if context_injections:
+            injections.update(context_injections)
+        if fixed_inputs:
+            injections.update(fixed_inputs)
+        self.fixed_inputs = injections
+        self.context_injections = injections
+
         self.model = model
         self.name = name
         self.description = description
-        self.input_schema = input_schema
+
+        fixed_in_schema = {
+            k: v for k, v in self.fixed_inputs.items() if k in input_schema.model_fields
+        }
+        if fixed_in_schema:
+            field_definitions: dict[str, Any] = {}
+            for name in fixed_in_schema:
+                field = input_schema.model_fields[name]
+                field_copy = copy.deepcopy(field)
+                field_copy.default = fixed_in_schema[name]
+                field_copy.default_factory = None
+                annotation = field.annotation if field.annotation is not None else Any
+                field_definitions[name] = (annotation, field_copy)
+            self.input_schema = cast(
+                type[BaseModel],
+                create_model(
+                    input_schema.__name__,
+                    __base__=input_schema,
+                    **field_definitions,
+                ),
+            )
+        else:
+            self.input_schema = input_schema
+
         self.output_name = output_name
         self.output_description = output_description
         self._meta = introspect(model)
@@ -83,19 +124,48 @@ class ModelTool:
         self.verbose = verbose
 
     def _validate_schema_compatibility(self) -> None:
-        """Fail early when an unnamed model and input schema have different widths."""
+        """Fail early when a model and input schema / fixed_inputs have incompatible features."""
         feature_names = self._meta.get("feature_names")
         n_features = self._meta.get("n_features")
-        if feature_names is not None or n_features is None:
+        if feature_names is not None:
+            valid_keys = set(feature_names) | set(self.input_schema.model_fields.keys())
+            unknown_keys = [k for k in self.fixed_inputs if k not in valid_keys]
+            if unknown_keys:
+                raise ValueError(
+                    f"fixed_inputs contains unknown feature(s) for '{self.name}': {unknown_keys}. "
+                    f"Model features: {feature_names}"
+                )
+            available = set(self.input_schema.model_fields.keys()) | set(self.fixed_inputs.keys())
+            missing = [f for f in feature_names if f not in available]
+            if missing:
+                raise ValueError(
+                    f"Input schema and fixed inputs for '{self.name}' are missing model features: {missing}. "
+                    f"Field names in your Pydantic schema or fixed_inputs must match the column names "
+                    f"used during model training. "
+                    f"Available: {sorted(available)}, model expects: {feature_names}"
+                )
+            return
+
+        if n_features is None:
             return
 
         schema_features = len(self.input_schema.model_fields)
-        if schema_features != n_features:
-            raise ValueError(
-                f"Input schema for '{self.name}' defines {schema_features} fields, but the "
-                f"model expects {n_features} features. The model was fitted without named "
-                "features, so the schema fields must match the training feature count."
-            )
+        fixed_count = len([k for k in self.fixed_inputs if k not in self.input_schema.model_fields])
+        total_features = schema_features + fixed_count
+        if not self.fixed_inputs:
+            if schema_features != n_features:
+                raise ValueError(
+                    f"Input schema for '{self.name}' defines {schema_features} fields, but the "
+                    f"model expects {n_features} features. The model was fitted without named "
+                    "features, so the schema fields must match the training feature count."
+                )
+        else:
+            if total_features != n_features:
+                raise ValueError(
+                    f"Input schema and fixed inputs for '{self.name}' define {total_features} fields, but the "
+                    f"model expects {n_features} features. The model was fitted without named "
+                    "features, so the schema fields and fixed inputs must match the training feature count."
+                )
 
     def invoke(self, input_dict: dict[str, Any]) -> dict[str, Any]:
         """Validate inputs, run prediction, return {output_name: value}."""
@@ -240,13 +310,33 @@ class ModelTool:
         if not isinstance(input_dict, dict):
             location = f" at index {index}" if index is not None else ""
             raise TypeError(f"Input for '{self.name}'{location} must be a dictionary.")
-        pre_coerced = self._pre_coerce(input_dict)
+
+        schema_keys = set(self.input_schema.model_fields.keys())
+        schema_inputs = {
+            k: v for k, v in input_dict.items() if k in schema_keys or k not in self.fixed_inputs
+        }
+        for k, v in self.fixed_inputs.items():
+            if k in schema_keys and k not in schema_inputs:
+                schema_inputs[k] = v
+
+        pre_coerced = self._pre_coerce(schema_inputs)
         try:
             validated = self.input_schema(**pre_coerced)
         except ValidationError as exc:
             location = f" at index {index}" if index is not None else ""
             raise ValueError(f"Input validation failed for '{self.name}'{location}: {exc}") from exc
-        return coerce_inputs(validated, self._meta)
+
+        merged_for_model = dict(self.fixed_inputs)
+        for k in self.fixed_inputs:
+            if k in input_dict:
+                merged_for_model[k] = input_dict[k]
+        merged_for_model.update(validated.model_dump())
+
+        return coerce_inputs(
+            validated,
+            self._meta,
+            fixed_inputs=merged_for_model if self.fixed_inputs else None,
+        )
 
     def _to_array(self, features: list[Any]) -> Any:
         feature_names = self._meta.get("feature_names")
