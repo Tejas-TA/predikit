@@ -39,9 +39,15 @@ def coerce_value(value: Any, target_type: type) -> Any:
     return value
 
 
-def coerce_inputs(validated: BaseModel, meta: dict) -> list:
+def coerce_inputs(
+    validated: BaseModel,
+    meta: dict,
+    fixed_inputs: dict[str, Any] | None = None,
+) -> list:
     """Return feature values in the order the model expects them."""
     data = validated.model_dump()
+    if fixed_inputs:
+        data = {**fixed_inputs, **data}
     feature_names = meta.get("feature_names")
     if feature_names:
         missing = [f for f in feature_names if f not in data]
