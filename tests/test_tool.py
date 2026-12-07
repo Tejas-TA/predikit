@@ -2,7 +2,7 @@ import asyncio
 
 import numpy as np
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sklearn.datasets import load_iris
 from sklearn.linear_model import LogisticRegression
 
@@ -46,8 +46,32 @@ def test_invoke_string_inputs_coerced(iris_tool):
 
 
 def test_invoke_invalid_input_raises(iris_tool):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="sepal_length: Input should be a valid number") as exc:
         iris_tool.invoke({"sepal_length": "not_a_number"})
+    assert "Missing required feature: sepal_width" in str(exc.value)
+    assert "not_a_number" not in str(exc.value)
+
+
+def test_invoke_reports_an_unexpected_feature_for_a_strict_schema(iris_tool):
+    class StrictIrisInput(IrisInput):
+        model_config = ConfigDict(extra="forbid")
+
+    iris_tool.input_schema = StrictIrisInput
+    with pytest.raises(ValueError, match="Unexpected feature: colour"):
+        iris_tool.invoke(
+            {
+                "sepal_length": 5.1,
+                "sepal_width": 3.5,
+                "petal_length": 1.4,
+                "petal_width": 0.2,
+                "colour": "purple",
+            }
+        )
+
+
+def test_invoke_reports_the_type_of_non_dictionary_input(iris_tool):
+    with pytest.raises(TypeError, match="must be a dictionary, got str"):
+        iris_tool.invoke("not a dictionary")
 
 
 def test_to_callable(iris_tool):
