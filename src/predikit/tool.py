@@ -237,15 +237,29 @@ class ModelTool:
         return result
 
     def _validate_input(self, input_dict: dict[str, Any], index: int | None = None) -> list[Any]:
+        location = f" at index {index}" if index is not None else ""
         if not isinstance(input_dict, dict):
-            location = f" at index {index}" if index is not None else ""
-            raise TypeError(f"Input for '{self.name}'{location} must be a dictionary.")
+            raise TypeError(
+                f"Input for '{self.name}'{location} must be a dictionary, "
+                f"got {type(input_dict).__name__}."
+            )
         pre_coerced = self._pre_coerce(input_dict)
         try:
             validated = self.input_schema(**pre_coerced)
         except ValidationError as exc:
-            location = f" at index {index}" if index is not None else ""
-            raise ValueError(f"Input validation failed for '{self.name}'{location}: {exc}") from exc
+            details = []
+            for error in exc.errors(include_url=False, include_context=False, include_input=False):
+                feature = ".".join(str(part) for part in error["loc"]) or "input"
+                if error["type"] == "missing":
+                    details.append(f"Missing required feature: {feature}")
+                elif error["type"] == "extra_forbidden":
+                    details.append(f"Unexpected feature: {feature}")
+                else:
+                    details.append(f"{feature}: {error['msg']}")
+            summary = "; ".join(details)
+            raise ValueError(
+                f"Input validation failed for '{self.name}'{location}: {summary}"
+            ) from exc
         return coerce_inputs(validated, self._meta)
 
     def _to_array(self, features: list[Any]) -> Any:
