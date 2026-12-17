@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+- `coerce_value(value, int)` now parses integer strings exactly instead of rounding values above 2**53 through `float` (#40).
+
 ## [0.7.0] - 2026-11-26
 
 ### Added

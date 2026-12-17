@@ -21,6 +21,13 @@ def test_coerce_int_from_string():
     assert coerce_value("3.7", int) == 3
 
 
+def test_coerce_int_from_large_string():
+    assert coerce_value("9007199254740993", int) == 9007199254740993
+    assert coerce_value("-9007199254740993", int) == -9007199254740993
+    assert coerce_value(" 9007199254740993 ", int) == 9007199254740993
+    assert coerce_value(3.9, int) == 3
+
+
 def test_coerce_float_from_string():
     assert coerce_value("3.14", float) == pytest.approx(3.14)
 

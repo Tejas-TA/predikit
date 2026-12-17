@@ -28,6 +28,11 @@ def coerce_value(value: Any, target_type: type) -> Any:
         return bool(value)
 
     if target_type is int:
+        if isinstance(value, str):
+            try:
+                return int(value)
+            except ValueError:
+                pass
         return int(float(value))
 
     if target_type is float:
